@@ -1,0 +1,1511 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="color-scheme" content="light" />
+<link rel="icon" href="data:," />
+<title>近距離ボイス試作</title>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin:0; padding:0; height:100%; overflow:hidden; overscroll-behavior:none; }
+  body {
+    font-family:"Hiragino Maru Gothic ProN","Hiragino Sans","Yu Gothic UI","Yu Gothic","Noto Sans JP",sans-serif;
+    background:#69b84f; color:#24301f;
+    padding-bottom:max(env(safe-area-inset-bottom,0px), var(--bottom-padding,0px));
+  }
+  button { font-family:inherit; cursor:pointer; }
+  button:active { transform:scale(.97); }
+  #game { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+
+  /* ---------- HUD ---------- */
+  #hud { position:fixed; inset:0; pointer-events:none; z-index:5; }
+  #statusPill {
+    position:absolute; top:calc(8px + env(safe-area-inset-top,0px)); left:8px;
+    background:rgba(255,255,255,.88); border-radius:14px; padding:7px 11px;
+    font-size:12.5px; line-height:1.45; max-width:min(62vw,320px);
+    box-shadow:0 2px 10px rgba(30,60,20,.25); backdrop-filter:blur(4px);
+  }
+  #statusPill .main { font-weight:700; font-size:13.5px; }
+  #nearestBarWrap { height:7px; background:rgba(36,48,31,.15); border-radius:99px; margin-top:3px; overflow:hidden; }
+  #nearestBar { height:100%; width:0%; background:linear-gradient(90deg,#57b368,#2e8b57); border-radius:99px; transition:width .12s linear; }
+  #minimapWrap {
+    position:absolute; top:calc(8px + env(safe-area-inset-top,0px)); right:8px;
+    background:rgba(255,255,255,.75); border-radius:12px; padding:4px;
+    box-shadow:0 2px 10px rgba(30,60,20,.25);
+  }
+  #minimap { display:block; border-radius:8px; }
+  #roundBtns {
+    position:absolute; right:10px; display:flex; flex-direction:column; gap:10px; pointer-events:auto;
+    bottom:calc(12px + max(env(safe-area-inset-bottom,0px), var(--bottom-padding,0px)));
+  }
+  .roundBtn {
+    width:54px; height:54px; border-radius:50%; border:none; font-size:23px;
+    background:rgba(255,255,255,.92); box-shadow:0 3px 10px rgba(30,60,20,.35);
+    display:flex; align-items:center; justify-content:center; padding:0;
+  }
+  .roundBtn.off { background:rgba(255,224,224,.95); }
+  #joystick {
+    position:absolute; left:16px; width:124px; height:124px; border-radius:50%;
+    bottom:calc(16px + max(env(safe-area-inset-bottom,0px), var(--bottom-padding,0px)));
+    background:rgba(255,255,255,.22); border:2px solid rgba(255,255,255,.55);
+    pointer-events:auto; touch-action:none;
+  }
+  #joyKnob {
+    position:absolute; left:50%; top:50%; width:54px; height:54px; border-radius:50%;
+    background:rgba(255,255,255,.9); box-shadow:0 2px 8px rgba(30,60,20,.35);
+    transform:translate(-50%,-50%); pointer-events:none;
+  }
+  #toast {
+    position:absolute; bottom:calc(152px + max(env(safe-area-inset-bottom,0px), var(--bottom-padding,0px))); left:50%; transform:translateX(-50%);
+    background:rgba(36,48,31,.88); color:#fff; border-radius:99px; padding:8px 16px;
+    font-size:13.5px; font-weight:700; opacity:0; transition:opacity .25s; max-width:88vw; text-align:center;
+  }
+  #toast.show { opacity:1; }
+
+  /* ---------- Chat ---------- */
+  #chatPanel {
+    position:fixed; right:76px; z-index:6; width:min(330px,72vw);
+    bottom:calc(12px + max(env(safe-area-inset-bottom,0px), var(--bottom-padding,0px)));
+    background:rgba(255,255,255,.94); border-radius:16px; box-shadow:0 4px 18px rgba(30,60,20,.35);
+    display:none; flex-direction:column; overflow:hidden;
+  }
+  #chatPanel.open { display:flex; }
+  #chatLog { padding:10px 12px; overflow-y:auto; max-height:38dvh; font-size:13.5px; line-height:1.55; }
+  #chatLog .sys { color:#7a8574; font-style:italic; font-size:12.5px; }
+  #chatLog .who { font-weight:700; }
+  #chatRow { display:flex; gap:6px; padding:8px; border-top:1px solid #e3ead9; }
+  #chatInput { flex:1; min-width:0; border:1.5px solid #cfdcbf; border-radius:10px; padding:9px 10px; font-size:15px; font-family:inherit; }
+  #chatSend { border:none; background:#2e8b57; color:#fff; font-weight:700; border-radius:10px; padding:0 16px; font-size:14px; min-height:42px; }
+
+  /* ---------- Overlays / start ---------- */
+  .overlay {
+    position:fixed; inset:0; z-index:10; display:flex; align-items:center; justify-content:center;
+    background:linear-gradient(180deg,rgba(135,206,250,.55),rgba(105,184,79,.55));
+    padding:12px; overflow-y:auto;
+  }
+  .card {
+    background:rgba(255,255,255,.97); border-radius:22px; padding:22px 22px 18px;
+    width:min(440px,100%); max-height:96dvh; overflow-y:auto;
+    box-shadow:0 10px 34px rgba(30,60,20,.35); text-align:center;
+  }
+  .card h1 { margin:0 0 4px; font-size:27px; letter-spacing:.02em; }
+  .card h2 { margin:0 0 10px; font-size:20px; }
+  .card p.lead { margin:0 0 14px; color:#4c5a45; font-size:14.5px; line-height:1.6; }
+  .fieldLabel { display:block; text-align:left; font-size:13px; font-weight:700; color:#4c5a45; margin:12px 2px 5px; }
+  .textIn {
+    width:100%; border:2px solid #cfdcbf; border-radius:12px; padding:11px 12px;
+    font-size:16px; font-family:inherit; background:#fbfdf8;
+  }
+  .textIn:focus { outline:none; border-color:#57b368; }
+  .bigBtn {
+    display:block; width:100%; border:none; border-radius:14px; padding:15px 12px;
+    font-size:16.5px; font-weight:800; margin-top:10px; min-height:54px;
+  }
+  .primary { background:#2e8b57; color:#fff; box-shadow:0 4px 14px rgba(46,139,87,.4); }
+  .secondary { background:#eef5e4; color:#2c4a2e; border:2px solid #cfe3ba; }
+  .soloBtn { background:#fff3d6; color:#6b5310; border:2px solid #f0d98c; }
+  .bigBtn:disabled { opacity:.55; cursor:wait; }
+  .divider { display:flex; align-items:center; gap:10px; color:#8a967f; font-size:12.5px; margin:16px 0 2px; }
+  .divider::before,.divider::after { content:""; flex:1; height:1.5px; background:#e3ead9; }
+  .joinRow { display:flex; gap:8px; margin-top:6px; }
+  .joinRow .textIn { flex:1; min-width:0; text-transform:uppercase; }
+  .joinRow button {
+    border:none; background:#2e8b57; color:#fff; font-weight:800; border-radius:12px;
+    padding:0 18px; font-size:15px; min-height:48px; white-space:nowrap;
+  }
+  .smallLink {
+    background:none; border:none; color:#2e8b57; font-weight:700; font-size:13.5px;
+    padding:10px 6px; min-height:40px; text-decoration:underline;
+  }
+  #startStatus { min-height:20px; font-size:13.5px; font-weight:700; color:#b3541e; margin-top:10px; line-height:1.5; }
+  .howto { text-align:left; background:#f4f9ec; border-radius:14px; padding:11px 14px; font-size:13.5px; line-height:1.75; color:#3c4a36; margin-top:14px; }
+  .howto b { color:#2c4a2e; }
+
+  /* ---------- Invite modal ---------- */
+  #inviteModal { display:none; z-index:11; background:rgba(30,45,25,.45); }
+  #inviteModal.open { display:flex; }
+  #inviteModal .card { text-align:left; }
+  #inviteModal h2 { text-align:center; }
+  #roomLinkBox {
+    width:100%; border:2px solid #cfdcbf; border-radius:12px; padding:10px 12px;
+    font-size:13px; font-family:ui-monospace,Menlo,monospace; background:#fbfdf8; resize:none; word-break:break-all;
+  }
+  .modalBtns { display:flex; flex-direction:column; }
+  .sliderRow { display:flex; align-items:center; gap:10px; margin-top:4px; }
+  .sliderRow input[type=range] { flex:1; height:36px; accent-color:#2e8b57; }
+  #radiusVal { font-weight:800; min-width:52px; text-align:right; }
+  .notes { font-size:12.5px; color:#5c6a55; line-height:1.7; margin-top:12px; background:#f4f9ec; border-radius:12px; padding:10px 13px; }
+  .leaveBtn { background:#fdecec; color:#a33; border:2px solid #f3c2c2; }
+
+  #deadOverlay { display:none; z-index:12; background:rgba(30,45,25,.55); }
+  #deadOverlay.open { display:flex; }
+
+  @media (max-height:480px) {
+    .card { padding:14px 18px 12px; }
+    .card h1 { font-size:22px; }
+    .bigBtn { padding:11px; min-height:46px; margin-top:8px; font-size:15.5px; }
+    .howto { display:none; }
+    #chatLog { max-height:52dvh; }
+    #joystick { width:104px; height:104px; }
+    .roundBtn { width:48px; height:48px; font-size:20px; }
+    #roundBtns { gap:8px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="hud" style="display:none">
+  <div id="statusPill">
+    <div class="main" id="statusMain">準備中…</div>
+    <div id="statusSub"></div>
+    <div id="nearestLine"></div>
+    <div id="nearestBarWrap"><div id="nearestBar"></div></div>
+  </div>
+  <div id="minimapWrap"><canvas id="minimap" width="132" height="99"></canvas></div>
+  <div id="toast"></div>
+  <div id="joystick"><div id="joyKnob"></div></div>
+  <div id="roundBtns">
+    <button class="roundBtn" id="btnInvite" aria-label="招待と設定">🔗</button>
+    <button class="roundBtn" id="btnChat" aria-label="文字チャット">💬</button>
+    <button class="roundBtn" id="btnMic" aria-label="マイクのオン・オフ">🎙️</button>
+    <button class="roundBtn" id="btnFull" aria-label="全画面">⛶</button>
+  </div>
+</div>
+
+<div id="chatPanel">
+  <div id="chatLog"></div>
+  <div id="chatRow">
+    <input id="chatInput" maxlength="80" placeholder="近い相手にだけ届くよ" autocomplete="off" />
+    <button id="chatSend">送る</button>
+  </div>
+</div>
+
+<!-- Start screen -->
+<div class="overlay" id="startScreen">
+  <div class="card">
+    <h1>🎧 近距離ボイス</h1>
+    <p class="lead">フィールドを歩き回って、<b>近づいた相手とだけ</b>声で話せる試作だよ。<br>離れると声は小さくなって、やがて聞こえなくなる。</p>
+
+    <label class="fieldLabel" for="nameInput">なまえ</label>
+    <input class="textIn" id="nameInput" maxlength="12" placeholder="例：アサト" autocomplete="off" />
+
+    <div id="guestBox" style="display:none">
+      <p class="lead" style="margin:14px 0 0">部屋 <b id="guestRoomCode"></b> に招待されてるよ！</p>
+      <button class="bigBtn primary" id="btnJoinMic">🎙️ マイクONで参加する</button>
+      <button class="bigBtn secondary" id="btnJoinNoMic">マイクなしで参加する（聞くだけ）</button>
+      <button class="smallLink" id="btnShowHost">自分で部屋を作る・ひとりで試す</button>
+    </div>
+
+    <div id="hostBox">
+      <button class="bigBtn primary" id="btnCreateMic">🎙️ 部屋を作って始める</button>
+      <button class="bigBtn secondary" id="btnCreateNoMic">マイクなしで部屋を作る（聞くだけ）</button>
+
+      <div class="divider">部屋コードで参加</div>
+      <div class="joinRow">
+        <input class="textIn" id="codeInput" maxlength="80" placeholder="コード or 招待リンク" autocomplete="off" />
+        <button id="btnCodeJoin">参加</button>
+      </div>
+      <button class="smallLink" id="btnCodeJoinNoMic">マイクなしで参加する</button>
+
+      <div class="divider">まずは一人で</div>
+      <button class="bigBtn soloBtn" id="btnSolo">ひとりで試す（相手はダミー）</button>
+    </div>
+
+    <div id="startStatus"></div>
+
+    <div class="howto">
+      <b>あそびかた</b><br>
+      ・移動：左下のスティック、または WASD / 矢印キー<br>
+      ・白い円の中の相手とだけ声・文字が届くよ<br>
+      ・同じ部屋に2台あるとハウリングするので<b>ヘッドホン推奨</b>🎧
+    </div>
+  </div>
+</div>
+
+<!-- Invite / menu modal -->
+<div class="overlay" id="inviteModal">
+  <div class="card">
+    <h2>🔗 招待と設定</h2>
+    <div id="inviteOnline">
+      <label class="fieldLabel" for="roomLinkBox">部屋リンク（友達に送ってね）</label>
+      <textarea id="roomLinkBox" rows="3" readonly></textarea>
+      <div class="modalBtns">
+        <button class="bigBtn primary" id="btnCopyLink">リンクをコピー</button>
+        <button class="bigBtn secondary" id="btnCopyDiscord">Discord用の招待文をコピー</button>
+        <button class="bigBtn secondary" id="btnShare" style="display:none">共有メニューで送る</button>
+      </div>
+    </div>
+    <div id="inviteSolo" style="display:none">
+      <p class="lead">いまは「ひとりで試す」モードだよ。相手はダミーで、本当の声は出ないよ。<br>友達と話すには、最初の画面から部屋を作ってリンクを送ってね。</p>
+    </div>
+
+    <label class="fieldLabel" for="radiusSlider">声が聞こえる距離（自分の耳の設定）</label>
+    <div class="sliderRow">
+      <span>近く</span>
+      <input type="range" id="radiusSlider" min="140" max="360" step="10" value="240" aria-label="声が聞こえる距離" />
+      <span>遠く</span>
+      <span id="radiusVal">240</span>
+    </div>
+
+    <div class="notes">
+      ・リンクを知っている人は誰でも入れるよ。公開の場所には貼らないでね。<br>
+      ・同じ部屋にスマホが2台あると声が回ってハウリングしやすいので、ヘッドホンがおすすめ。<br>
+      ・部屋を作った人のタブを閉じると、部屋は終わるよ。
+    </div>
+
+    <div class="modalBtns">
+      <button class="bigBtn secondary" id="btnCloseModal">とじる</button>
+      <button class="bigBtn leaveBtn" id="btnLeave">部屋を出る</button>
+    </div>
+  </div>
+</div>
+
+<!-- Room ended -->
+<div class="overlay" id="deadOverlay">
+  <div class="card">
+    <h2>部屋が終わったよ</h2>
+    <p class="lead" id="deadMsg">ホストとの接続が切れたよ。</p>
+    <button class="bigBtn primary" id="btnDeadBack">最初の画面に戻る</button>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* ================= 基本定数・ユーティリティ ================= */
+var WORLD_W = 1600, WORLD_H = 1200;
+var PLAYER_R = 18, SPEED = 185;
+var MAX_PLAYERS = 8;
+var PEER_PREFIX = "chika-voice-room-";
+var CODE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
+var COLORS = ["#e74c3c","#3498db","#f39c12","#9b59b6","#1abc9c","#e91e63","#ff7043","#5c6bc0"];
+var PLAZA = { x: 800, y: 600, r: 185 };
+var POND = { x: 330, y: 300, rx: 195, ry: 125 };
+var HOUSES = [
+  { x: 150, y: 830, w: 190, h: 135, roof: "#c0392b" },
+  { x: 1230, y: 165, w: 200, h: 145, roof: "#2471a3" },
+  { x: 1270, y: 855, w: 180, h: 135, roof: "#7d3c98" },
+  { x: 615, y: 105, w: 170, h: 115, roof: "#b9770e" }
+];
+
+function $(id) { return document.getElementById(id); }
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function dist2(ax, ay, bx, by) { var dx = ax - bx, dy = ay - by; return Math.sqrt(dx * dx + dy * dy); }
+function makeRoomCode() {
+  var s = "";
+  for (var i = 0; i < 6; i++) s += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+  return s;
+}
+/* 距離→音量：半径の28%以内は最大、そこから滑らかに0へ */
+function gainFor(d, radius) {
+  if (d >= radius) return 0;
+  var inner = radius * 0.28;
+  if (d <= inner) return 1;
+  var t = (radius - d) / (radius - inner);
+  return Math.pow(t, 1.4);
+}
+/* 左右位置→パン */
+function panFor(dx, radius) { return clamp(dx / radius, -1, 1) * 0.75; }
+function cleanName(s) {
+  s = String(s || "").replace(/[<>&"']/g, "").trim().slice(0, 12);
+  return s || "ななし";
+}
+function spawnPoint(pid) {
+  var a = (pid - 1) * (Math.PI * 2 / 8) - Math.PI / 2;
+  return { x: PLAZA.x + Math.cos(a) * 95, y: PLAZA.y + Math.sin(a) * 95 };
+}
+/* 決定的な疑似乱数（飾りの配置用） */
+function seeded(seed) {
+  var s = seed;
+  return function () { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+}
+
+/* 木・草むら・花の配置 */
+var TREES = [], GRASS_PATCHES = [], FLOWERS = [];
+(function decorate() {
+  var rnd = seeded(20261216);
+  var guard = 0;
+  while (TREES.length < 30 && guard++ < 600) {
+    var x = 70 + rnd() * (WORLD_W - 140), y = 70 + rnd() * (WORLD_H - 140);
+    if (dist2(x, y, PLAZA.x, PLAZA.y) < PLAZA.r + 55) continue;
+    if (Math.abs(y - PLAZA.y) < 70 || Math.abs(x - PLAZA.x) < 70) continue;
+    var px = (x - POND.x) / (POND.rx + 45), py = (y - POND.y) / (POND.ry + 45);
+    if (px * px + py * py < 1) continue;
+    var bad = false;
+    for (var i = 0; i < HOUSES.length; i++) {
+      var h = HOUSES[i];
+      if (x > h.x - 50 && x < h.x + h.w + 50 && y > h.y - 50 && y < h.y + h.h + 50) bad = true;
+    }
+    if (bad) continue;
+    TREES.push({ x: x, y: y, r: 34 + rnd() * 22 });
+  }
+  for (var j = 0; j < 90; j++) {
+    GRASS_PATCHES.push({ x: rnd() * WORLD_W, y: rnd() * WORLD_H, rx: 40 + rnd() * 110, ry: 22 + rnd() * 55, light: rnd() > 0.5 });
+  }
+  var fcols = ["#fff176", "#f8bbd0", "#ffffff", "#ce93d8"];
+  for (var k = 0; k < 130; k++) {
+    FLOWERS.push({ x: 40 + rnd() * (WORLD_W - 80), y: 40 + rnd() * (WORLD_H - 80), c: fcols[k % 4] });
+  }
+})();
+
+/* ================= 状態 ================= */
+var mode = "menu";            // menu | host | guest | solo
+var roomCode = "";
+var self = null;              // {pid,name,color,x,y,muted,face}
+var players = new Map();      // pid -> player（自分以外）
+var hearRadius = 240;
+var peer = null;
+var hostConn = null;          // guest: ホストへのデータ接続
+var guestConns = new Map();   // host: pid -> DataConnection
+var nextPid = 2;
+var connState = "準備中…";
+var leaving = false;
+
+var audioCtx = null;
+var localStream = null;       // 送信する音声（マイク or 無音）
+var micStream = null;         // 本物のマイク（あれば）
+var micOn = false;
+var localAnalyser = null;
+var calls = new Map();        // pid -> {call,source,gain,panner,analyser,el,connected,attempts,iCalled}
+
+var keys = {};
+var joyVec = { x: 0, y: 0 };
+var chatFocused = false;
+var lastPosSent = 0, lastSnapSent = 0, lastHud = 0, lastAudioUpd = 0;
+
+function myName() {
+  var v = cleanName($("nameInput").value);
+  try { localStorage.setItem("chika-voice-name", v); } catch (e) {}
+  return v;
+}
+function toast(msg) {
+  var t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toast._tm);
+  toast._tm = setTimeout(function () { t.classList.remove("show"); }, 3200);
+}
+function startError(msg) { $("startStatus").textContent = msg; }
+function setBusy(b) {
+  ["btnCreateMic","btnCreateNoMic","btnJoinMic","btnJoinNoMic","btnCodeJoin","btnCodeJoinNoMic","btnSolo"]
+    .forEach(function (id) { var el = $(id); if (el) el.disabled = b; });
+}
+
+/* ================= 音声 ================= */
+function ensureCtx() {
+  if (!audioCtx) {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    audioCtx = new AC();
+  }
+  if (audioCtx.state === "suspended") audioCtx.resume();
+  return audioCtx;
+}
+function silentStream() {
+  var ctx = ensureCtx();
+  var dest = ctx.createMediaStreamDestination();
+  var osc = ctx.createOscillator();
+  var g = ctx.createGain(); g.gain.value = 0;
+  osc.connect(g); g.connect(dest); osc.start();
+  return dest.stream;
+}
+function setupLocalAnalyser(stream) {
+  try {
+    var ctx = ensureCtx();
+    var src = ctx.createMediaStreamSource(stream);
+    localAnalyser = ctx.createAnalyser();
+    localAnalyser.fftSize = 512;
+    src.connect(localAnalyser);
+  } catch (e) { localAnalyser = null; }
+}
+/* マイク取得。失敗したら null（聞くだけで参加） */
+function acquireMic() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.resolve(null);
+  return navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    video: false
+  }).then(function (s) { return s; }).catch(function () { return null; });
+}
+function prepareAudio(wantMic) {
+  ensureCtx();
+  if (!wantMic) {
+    localStream = silentStream();
+    micStream = null; micOn = false;
+    return Promise.resolve(false);
+  }
+  return acquireMic().then(function (s) {
+    if (s) {
+      micStream = s; localStream = s; micOn = true;
+      setupLocalAnalyser(s);
+      return true;
+    }
+    localStream = silentStream();
+    micStream = null; micOn = false;
+    toast("マイクが使えなかったので「聞くだけ」で入るよ");
+    return false;
+  });
+}
+function analyserLevel(an) {
+  if (!an) return 0;
+  var buf = new Uint8Array(an.fftSize);
+  an.getByteTimeDomainData(buf);
+  var sum = 0;
+  for (var i = 0; i < buf.length; i++) { var v = (buf[i] - 128) / 128; sum += v * v; }
+  return Math.sqrt(sum / buf.length);
+}
+
+function attachRemoteAudio(pid, stream) {
+  var entry = calls.get(pid);
+  if (!entry) return;
+  var ctx = ensureCtx();
+  try {
+    var src = ctx.createMediaStreamSource(stream);
+    var gain = ctx.createGain(); gain.gain.value = 0;
+    var analyser = ctx.createAnalyser(); analyser.fftSize = 512;
+    src.connect(analyser);
+    var tail = gain;
+    var panner = null;
+    if (ctx.createStereoPanner) {
+      panner = ctx.createStereoPanner();
+      gain.connect(panner); tail = panner;
+    }
+    src.connect(gain);
+    tail.connect(ctx.destination);
+    entry.source = src; entry.gain = gain; entry.panner = panner; entry.analyser = analyser;
+  } catch (e) { /* WebAudio失敗時は下のaudio要素だけでも鳴らす */ }
+  /* Chrome対策：ミュートしたaudio要素にも同じストリームを流す */
+  var el = document.createElement("audio");
+  el.autoplay = true; el.muted = true; el.playsInline = true;
+  el.srcObject = stream;
+  el.style.display = "none";
+  document.body.appendChild(el);
+  var p = el.play(); if (p && p.catch) p.catch(function () {});
+  entry.el = el;
+  entry.connected = true;
+  updateMicBtn();
+}
+function cleanupCall(pid, onlyIfCall) {
+  var entry = calls.get(pid);
+  if (!entry) return;
+  if (onlyIfCall && entry.call !== onlyIfCall) return;
+  try { if (entry.source) entry.source.disconnect(); } catch (e) {}
+  try { if (entry.gain) entry.gain.disconnect(); } catch (e) {}
+  try { if (entry.panner) entry.panner.disconnect(); } catch (e) {}
+  if (entry.el) { try { entry.el.srcObject = null; entry.el.remove(); } catch (e) {} }
+  calls.delete(pid);
+}
+function setupCall(call, pid, iCalled) {
+  var prev = calls.get(pid);
+  var attempts = prev ? prev.attempts : 0;
+  if (prev && prev.call !== call) { try { prev.call.close(); } catch (e) {} cleanupCall(pid); }
+  var entry = { call: call, connected: false, attempts: attempts, iCalled: !!iCalled,
+                source: null, gain: null, panner: null, analyser: null, el: null };
+  calls.set(pid, entry);
+  call.on("stream", function (stream) { attachRemoteAudio(pid, stream); });
+  function onGone() {
+    var wasConnected = entry.connected;
+    cleanupCall(pid, call);
+    /* 自分から掛けた通話が失敗したら1回だけ掛け直す */
+    if (iCalled && !leaving && mode !== "menu" && players.has(pid) && attempts < 1) {
+      setTimeout(function () {
+        var pl = players.get(pid);
+        if (pl && pl.peerId && !calls.has(pid)) startCall(pid, pl.peerId, attempts + 1);
+      }, wasConnected ? 800 : 2000);
+    }
+    updateMicBtn();
+  }
+  call.on("close", onGone);
+  call.on("error", onGone);
+}
+function startCall(pid, peerId, attempt) {
+  if (!peer || !localStream || calls.has(pid)) return;
+  var call;
+  try {
+    call = peer.call(peerId, localStream, { metadata: { pid: self.pid } });
+  } catch (e) { return; }
+  if (!call) return;
+  setupCall(call, pid, true);
+  var entry = calls.get(pid);
+  if (entry) entry.attempts = attempt || 0;
+}
+function updateProximityAudio(now) {
+  if (!self || now - lastAudioUpd < 90) return;
+  lastAudioUpd = now;
+  var ctx = audioCtx;
+  players.forEach(function (pl, pid) {
+    var entry = calls.get(pid);
+    if (!entry || !entry.gain || !ctx) return;
+    var d = dist2(self.x, self.y, pl.x, pl.y);
+    var g = gainFor(d, hearRadius);
+    entry.gain.gain.setTargetAtTime(g, ctx.currentTime, 0.08);
+    if (entry.panner) {
+      entry.panner.pan.setTargetAtTime(panFor(pl.x - self.x, hearRadius), ctx.currentTime, 0.08);
+    }
+  });
+}
+
+/* ================= チャット ================= */
+function addLog(name, text, color, isSystem) {
+  var log = $("chatLog");
+  var div = document.createElement("div");
+  if (isSystem) {
+    div.className = "sys";
+    div.textContent = text;
+  } else {
+    var who = document.createElement("span");
+    who.className = "who";
+    who.style.color = color || "#2c4a2e";
+    who.textContent = name + "：";
+    div.appendChild(who);
+    div.appendChild(document.createTextNode(text));
+  }
+  log.appendChild(div);
+  while (log.children.length > 60) log.removeChild(log.firstChild);
+  log.scrollTop = log.scrollHeight;
+}
+function showBubble(pl, text) {
+  pl.bubble = { text: text, until: performance.now() + 4200 };
+}
+function receiveChat(pid, name, text) {
+  var pl = players.get(pid);
+  if (!pl) return;
+  var d = dist2(self.x, self.y, pl.x, pl.y);
+  if (d > hearRadius) return; /* 近い相手の声・文字だけ届く */
+  addLog(name, text, pl.color, false);
+  showBubble(pl, text);
+}
+function sendChat() {
+  var input = $("chatInput");
+  var text = input.value.trim().slice(0, 80);
+  if (!text || !self) return;
+  input.value = "";
+  addLog(self.name, text, self.color, false);
+  showBubble(self, text);
+  if (mode === "host") {
+    broadcast({ t: "chat", pid: self.pid, name: self.name, text: text });
+  } else if (mode === "guest" && hostConn && hostConn.open) {
+    hostConn.send({ t: "chat", text: text });
+  }
+  /* solo は自分の吹き出しだけ */
+}
+
+/* ================= プレイヤー管理 ================= */
+function addPlayer(data) {
+  var pl = {
+    pid: data.pid, name: cleanName(data.name), color: data.color || COLORS[(data.pid - 1) % 8],
+    x: data.x, y: data.y, tx: data.x, ty: data.y,
+    peerId: data.peerId || null, muted: !!data.muted, face: 1,
+    bubble: null, level: 0, dummy: !!data.dummy,
+    wander: null, pauseUntil: 0, nextChat: 0
+  };
+  players.set(pl.pid, pl);
+  return pl;
+}
+function removePlayer(pid, announce) {
+  var pl = players.get(pid);
+  if (!pl) return;
+  players.delete(pid);
+  var entry = calls.get(pid);
+  if (entry) { try { entry.call.close(); } catch (e) {} cleanupCall(pid); }
+  if (announce) addLog(null, pl.name + " が退出したよ", null, true);
+}
+function rosterList() {
+  var list = [{ pid: self.pid, name: self.name, color: self.color, x: self.x, y: self.y,
+                peerId: peer ? peer.id : null, muted: !micOn }];
+  players.forEach(function (pl) {
+    list.push({ pid: pl.pid, name: pl.name, color: pl.color, x: pl.tx, y: pl.ty,
+                peerId: pl.peerId, muted: pl.muted });
+  });
+  return list;
+}
+function broadcast(msg) {
+  guestConns.forEach(function (conn) {
+    if (conn.open) { try { conn.send(msg); } catch (e) {} }
+  });
+}
+
+/* ================= 部屋（ホスト） ================= */
+function enterField() {
+  $("startScreen").style.display = "none";
+  $("hud").style.display = "block";
+  updateMicBtn();
+  updateInviteBox();
+}
+function createRoom(wantMic) {
+  if (typeof Peer === "undefined") {
+    startError("接続用の部品（PeerJS）が読み込めなかったよ。ネット接続を確認して再読み込みしてね。");
+    return;
+  }
+  setBusy(true);
+  startError("");
+  prepareAudio(wantMic).then(function () {
+    mode = "host";
+    var sp = spawnPoint(1);
+    self = { pid: 1, name: myName(), color: COLORS[0], x: sp.x, y: sp.y, face: 1, bubble: null, level: 0 };
+    players.clear();
+    connState = "部屋を作成中…";
+    enterField();
+    addLog(null, "部屋を作っているよ…", null, true);
+    tryHostPeer(0);
+  });
+}
+function tryHostPeer(attempt) {
+  roomCode = makeRoomCode();
+  peer = new Peer(PEER_PREFIX + roomCode, { debug: 0 });
+  peer.on("open", function () {
+    connState = "参加済み";
+    updateInviteBox();
+    addLog(null, "部屋ができたよ！ 🔗ボタンから招待リンクを送ってね（コード：" + roomCode.toUpperCase() + "）", null, true);
+    toast("部屋ができたよ！🔗から招待してね");
+  });
+  peer.on("connection", function (conn) { hostAccept(conn); });
+  peer.on("call", function (call) { answerCall(call); });
+  peer.on("disconnected", function () {
+    connState = "接続が切れた…再接続中";
+    try { peer.reconnect(); } catch (e) {}
+  });
+  peer.on("error", function (err) {
+    if (err && err.type === "unavailable-id" && attempt < 4) {
+      try { peer.destroy(); } catch (e) {}
+      tryHostPeer(attempt + 1);
+    } else if (err && err.type !== "peer-unavailable") {
+      connState = "接続エラー";
+      toast("接続でエラーが起きたよ（" + (err.type || "不明") + "）");
+    }
+  });
+}
+function hostAccept(conn) {
+  var pid = null;
+  conn.on("data", function (msg) {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.t === "hello" && pid === null) {
+      if (players.size + 1 >= MAX_PLAYERS) {
+        try { conn.send({ t: "full" }); } catch (e) {}
+        setTimeout(function () { try { conn.close(); } catch (e) {} }, 400);
+        return;
+      }
+      pid = nextPid++;
+      var sp = spawnPoint(pid);
+      var pl = addPlayer({ pid: pid, name: msg.name, color: COLORS[(pid - 1) % 8],
+                           x: sp.x, y: sp.y, peerId: conn.peer, muted: !!msg.muted });
+      guestConns.set(pid, conn);
+      conn.send({ t: "welcome",
+                  self: { pid: pid, color: pl.color, x: sp.x, y: sp.y },
+                  roster: rosterList(), room: roomCode });
+      broadcast({ t: "join", player: { pid: pid, name: pl.name, color: pl.color,
+                  x: sp.x, y: sp.y, peerId: conn.peer, muted: pl.muted } });
+      addLog(null, pl.name + " が参加したよ", null, true);
+      toast(pl.name + " が参加したよ");
+    } else if (msg.t === "pos" && pid !== null) {
+      var p = players.get(pid);
+      if (p) {
+        p.tx = clamp(+msg.x || p.tx, 34, WORLD_W - 34);
+        p.ty = clamp(+msg.y || p.ty, 34, WORLD_H - 34);
+        p.muted = !!msg.muted;
+      }
+    } else if (msg.t === "chat" && pid !== null) {
+      var sender = players.get(pid);
+      if (!sender) return;
+      var text = String(msg.text || "").slice(0, 80);
+      if (!text) return;
+      receiveChat(pid, sender.name, text);
+      guestConns.forEach(function (c, otherPid) {
+        if (otherPid !== pid && c.open) {
+          try { c.send({ t: "chat", pid: pid, name: sender.name, text: text }); } catch (e) {}
+        }
+      });
+    }
+  });
+  conn.on("close", function () {
+    if (pid !== null) {
+      guestConns.delete(pid);
+      removePlayer(pid, true);
+      broadcast({ t: "leave", pid: pid });
+    }
+  });
+  conn.on("error", function () {});
+}
+function answerCall(call) {
+  var pid = call.metadata && call.metadata.pid;
+  try { call.answer(localStream); } catch (e) { return; }
+  if (pid != null) setupCall(call, pid, false);
+}
+
+/* ================= 参加（ゲスト） ================= */
+function parseRoomCode(input) {
+  var s = String(input || "").trim();
+  var m = s.match(/[?&]room=([a-zA-Z0-9]+)/);
+  if (m) return m[1].toLowerCase();
+  s = s.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return s.length >= 4 ? s : "";
+}
+function joinRoom(code, wantMic) {
+  if (typeof Peer === "undefined") {
+    startError("接続用の部品（PeerJS）が読み込めなかったよ。ネット接続を確認して再読み込みしてね。");
+    return;
+  }
+  if (!code) { startError("部屋コードを入れてね。招待リンクを貼ってもOKだよ。"); return; }
+  setBusy(true);
+  startError("接続中…");
+  roomCode = code;
+  prepareAudio(wantMic).then(function () {
+    mode = "guest";
+    self = { pid: 0, name: myName(), color: COLORS[1], x: PLAZA.x, y: PLAZA.y, face: 1, bubble: null, level: 0 };
+    players.clear();
+    connState = "接続中…";
+    peer = new Peer({ debug: 0 });
+    var welcomed = false;
+    var timeout = setTimeout(function () {
+      if (!welcomed) {
+        startError("部屋につながらなかったよ。コードが合っているか、部屋を作った人のタブが開いているか確認してね。");
+        cleanupPeerToMenu();
+      }
+    }, 14000);
+    peer.on("open", function () {
+      hostConn = peer.connect(PEER_PREFIX + code, { reliable: true });
+      hostConn.on("open", function () {
+        hostConn.send({ t: "hello", name: self.name, muted: !micOn });
+      });
+      hostConn.on("data", function (msg) {
+        if (!msg || typeof msg !== "object") return;
+        if (msg.t === "welcome") {
+          welcomed = true;
+          clearTimeout(timeout);
+          self.pid = msg.self.pid;
+          self.color = msg.self.color;
+          self.x = msg.self.x; self.y = msg.self.y;
+          (msg.roster || []).forEach(function (r) {
+            if (r.pid !== self.pid) addPlayer(r);
+          });
+          connState = "参加済み";
+          enterField();
+          addLog(null, "部屋に参加したよ！ 近づいた相手とだけ話せるよ", null, true);
+          /* 新入りが既存メンバー全員に音声を掛ける */
+          players.forEach(function (pl) {
+            if (pl.peerId) startCall(pl.pid, pl.peerId, 0);
+          });
+          updateInviteBox();
+        } else if (msg.t === "full") {
+          clearTimeout(timeout);
+          startError("この部屋は満員（8人）だよ。");
+          cleanupPeerToMenu();
+        } else if (msg.t === "join") {
+          if (msg.player.pid !== self.pid && !players.has(msg.player.pid)) {
+            addPlayer(msg.player);
+            addLog(null, msg.player.name + " が参加したよ", null, true);
+          }
+        } else if (msg.t === "leave") {
+          removePlayer(msg.pid, true);
+        } else if (msg.t === "snap") {
+          (msg.players || []).forEach(function (s) {
+            if (s.pid === self.pid) return;
+            var pl = players.get(s.pid);
+            if (pl) { pl.tx = s.x; pl.ty = s.y; pl.muted = !!s.muted; }
+          });
+        } else if (msg.t === "chat") {
+          receiveChat(msg.pid, msg.name, String(msg.text || "").slice(0, 80));
+        }
+      });
+      hostConn.on("close", function () {
+        if (leaving) return;
+        if (welcomed) {
+          $("deadMsg").textContent = "ホストとの接続が切れたよ。部屋を作った人がタブを閉じたのかもしれない。";
+          $("deadOverlay").classList.add("open");
+        }
+      });
+      hostConn.on("error", function () {});
+    });
+    peer.on("call", function (call) { answerCall(call); });
+    peer.on("disconnected", function () { try { peer.reconnect(); } catch (e) {} });
+    peer.on("error", function (err) {
+      if (err && err.type === "peer-unavailable" && !welcomed) {
+        clearTimeout(timeout);
+        startError("部屋が見つからなかったよ。コードを確認するか、部屋を作った人にリンクを送り直してもらってね。");
+        cleanupPeerToMenu();
+      }
+    });
+  });
+}
+function cleanupPeerToMenu() {
+  mode = "menu";
+  try { if (peer) peer.destroy(); } catch (e) {}
+  peer = null; hostConn = null;
+  setBusy(false);
+}
+
+/* ================= ひとりで試す ================= */
+var DUMMY_LINES = ["こんにちは！", "近くに来ると聞こえるよ", "離れると聞こえなくなるね", "この広場、いい場所だね", "池のほうにも行ってみよう", "声の大きさ、変わった？"];
+function startSolo() {
+  ensureCtx();
+  mode = "solo";
+  roomCode = "";
+  var sp = spawnPoint(1);
+  self = { pid: 1, name: myName(), color: COLORS[0], x: sp.x, y: sp.y, face: 1, bubble: null, level: 0 };
+  players.clear();
+  micOn = false; micStream = null; localStream = null;
+  connState = "ひとりで試し中（ダミー）";
+  var dummies = [
+    { pid: 101, name: "ミミ", color: "#e91e63", x: PLAZA.x + 150, y: PLAZA.y - 60 },
+    { pid: 102, name: "ソラ", color: "#3498db", x: PLAZA.x - 420, y: PLAZA.y + 180 },
+    { pid: 103, name: "ハル", color: "#f39c12", x: POND.x + 260, y: POND.y + 40 }
+  ];
+  var now = performance.now();
+  dummies.forEach(function (d, i) {
+    var pl = addPlayer({ pid: d.pid, name: d.name, color: d.color, x: d.x, y: d.y, dummy: true });
+    pl.nextChat = now + 5000 + i * 6000;
+  });
+  enterField();
+  addLog(null, "ダミーの3人が歩き回っているよ。近づくと吹き出しが見えるよ（本当の声は出ないよ）", null, true);
+  toast("ダミーに近づいてみてね");
+}
+function updateDummies(now, dt) {
+  players.forEach(function (pl) {
+    if (!pl.dummy) return;
+    if (!pl.wander) {
+      if (now >= pl.pauseUntil) {
+        pl.wander = {
+          x: clamp(pl.x + (Math.random() - 0.5) * 640, 80, WORLD_W - 80),
+          y: clamp(pl.y + (Math.random() - 0.5) * 480, 80, WORLD_H - 80)
+        };
+      }
+    } else if (dist2(pl.x, pl.y, pl.wander.x, pl.wander.y) < 14) {
+      pl.wander = null;
+      pl.pauseUntil = now + 800 + Math.random() * 2200;
+    } else {
+      var dx = pl.wander.x - pl.x, dy = pl.wander.y - pl.y;
+      var len = Math.sqrt(dx * dx + dy * dy) || 1;
+      var sp = 78;
+      var nx = pl.x + dx / len * sp * dt, ny = pl.y + dy / len * sp * dt;
+      var resolved = resolveCollision(nx, ny);
+      pl.x = resolved.x; pl.y = resolved.y;
+      pl.tx = pl.x; pl.ty = pl.y;
+      if (Math.abs(dx) > 2) pl.face = dx > 0 ? 1 : -1;
+    }
+    if (now > pl.nextChat) {
+      pl.nextChat = now + 9000 + Math.random() * 9000;
+      var line = DUMMY_LINES[Math.floor(Math.random() * DUMMY_LINES.length)];
+      pl.level = 0.5;
+      receiveChat(pl.pid, pl.name, line);
+    }
+    if (pl.bubble && now < pl.bubble.until) pl.level = 0.35 + 0.25 * Math.sin(now / 90);
+    else pl.level = Math.max(0, pl.level - dt * 2);
+  });
+}
+
+/* ================= 衝突 ================= */
+function resolveCollision(x, y) {
+  x = clamp(x, 36, WORLD_W - 36);
+  y = clamp(y, 36, WORLD_H - 36);
+  /* 家（矩形） */
+  for (var i = 0; i < HOUSES.length; i++) {
+    var h = HOUSES[i];
+    var cx = clamp(x, h.x, h.x + h.w), cy = clamp(y, h.y, h.y + h.h);
+    var dx = x - cx, dy = y - cy;
+    var d = Math.sqrt(dx * dx + dy * dy);
+    if (d < PLAYER_R) {
+      if (d < 0.01) { y = h.y + h.h + PLAYER_R; }
+      else { x = cx + dx / d * PLAYER_R; y = cy + dy / d * PLAYER_R; }
+    }
+  }
+  /* 木（円） */
+  for (var j = 0; j < TREES.length; j++) {
+    var t = TREES[j];
+    var ddx = x - t.x, ddy = y - t.y;
+    var dd = Math.sqrt(ddx * ddx + ddy * ddy);
+    var min = PLAYER_R + 13;
+    if (dd < min && dd > 0.01) { x = t.x + ddx / dd * min; y = t.y + ddy / dd * min; }
+  }
+  /* 池（楕円） */
+  var ex = (x - POND.x) / (POND.rx + PLAYER_R * 0.6);
+  var ey = (y - POND.y) / (POND.ry + PLAYER_R * 0.6);
+  var e = ex * ex + ey * ey;
+  if (e < 1 && e > 0.0001) {
+    var s = 1 / Math.sqrt(e);
+    x = POND.x + (x - POND.x) * s;
+    y = POND.y + (y - POND.y) * s;
+  }
+  x = clamp(x, 36, WORLD_W - 36);
+  y = clamp(y, 36, WORLD_H - 36);
+  return { x: x, y: y };
+}
+
+/* ================= 描画 ================= */
+var canvas = $("game"), ctx2d = canvas.getContext("2d");
+var viewW = 0, viewH = 0, dpr = 1;
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  viewW = window.innerWidth; viewH = window.innerHeight;
+  canvas.width = Math.round(viewW * dpr);
+  canvas.height = Math.round(viewH * dpr);
+}
+window.addEventListener("resize", resize);
+resize();
+
+function drawWorld(camX, camY) {
+  var c = ctx2d;
+  c.fillStyle = "#79c25a";
+  c.fillRect(camX, camY, viewW, viewH);
+  /* 草のパッチ */
+  for (var i = 0; i < GRASS_PATCHES.length; i++) {
+    var g = GRASS_PATCHES[i];
+    if (g.x + g.rx < camX || g.x - g.rx > camX + viewW || g.y + g.ry < camY || g.y - g.ry > camY + viewH) continue;
+    c.fillStyle = g.light ? "rgba(160,220,120,.35)" : "rgba(90,160,70,.35)";
+    c.beginPath(); c.ellipse(g.x, g.y, g.rx, g.ry, 0, 0, Math.PI * 2); c.fill();
+  }
+  /* 道 */
+  c.fillStyle = "#e3d3a8";
+  c.fillRect(0, PLAZA.y - 42, WORLD_W, 84);
+  c.fillRect(PLAZA.x - 42, 0, 84, WORLD_H);
+  c.fillStyle = "rgba(190,165,110,.5)";
+  for (var sx = 30; sx < WORLD_W; sx += 90) { c.beginPath(); c.ellipse(sx, PLAZA.y + ((sx * 7) % 50) - 25, 16, 7, 0, 0, Math.PI * 2); c.fill(); }
+  for (var sy = 30; sy < WORLD_H; sy += 90) { c.beginPath(); c.ellipse(PLAZA.x + ((sy * 11) % 50) - 25, sy, 7, 16, 0, 0, Math.PI * 2); c.fill(); }
+  /* 広場 */
+  c.fillStyle = "#e8dcbc";
+  c.beginPath(); c.arc(PLAZA.x, PLAZA.y, PLAZA.r, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = "#c9b483"; c.lineWidth = 5;
+  c.beginPath(); c.arc(PLAZA.x, PLAZA.y, PLAZA.r - 3, 0, Math.PI * 2); c.stroke();
+  c.strokeStyle = "rgba(201,180,131,.55)"; c.lineWidth = 3;
+  [0.66, 0.36].forEach(function (f) {
+    c.beginPath(); c.arc(PLAZA.x, PLAZA.y, PLAZA.r * f, 0, Math.PI * 2); c.stroke();
+  });
+  /* 噴水 */
+  c.fillStyle = "#a8d8ea";
+  c.beginPath(); c.arc(PLAZA.x, PLAZA.y, 34, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = "#d9c9a3"; c.lineWidth = 7;
+  c.beginPath(); c.arc(PLAZA.x, PLAZA.y, 34, 0, Math.PI * 2); c.stroke();
+  c.fillStyle = "#7fb8d4";
+  c.beginPath(); c.arc(PLAZA.x, PLAZA.y, 9, 0, Math.PI * 2); c.fill();
+  /* 池 */
+  c.fillStyle = "#8ecfeb";
+  c.beginPath(); c.ellipse(POND.x, POND.y, POND.rx, POND.ry, 0, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = "#e3d3a8"; c.lineWidth = 9;
+  c.beginPath(); c.ellipse(POND.x, POND.y, POND.rx + 3, POND.ry + 3, 0, 0, Math.PI * 2); c.stroke();
+  c.fillStyle = "rgba(255,255,255,.5)";
+  [[-70,-30,46,12],[40,25,60,14],[95,-45,34,9]].forEach(function (w) {
+    c.beginPath(); c.ellipse(POND.x + w[0], POND.y + w[1], w[2], w[3], -0.2, 0, Math.PI * 2); c.fill();
+  });
+  /* 花 */
+  for (var fi = 0; fi < FLOWERS.length; fi++) {
+    var f = FLOWERS[fi];
+    if (f.x < camX - 10 || f.x > camX + viewW + 10 || f.y < camY - 10 || f.y > camY + viewH + 10) continue;
+    c.fillStyle = f.c;
+    c.beginPath(); c.arc(f.x, f.y, 3.2, 0, Math.PI * 2); c.fill();
+  }
+  /* 家 */
+  HOUSES.forEach(function (h) {
+    c.fillStyle = "rgba(0,0,0,.15)";
+    c.fillRect(h.x + 6, h.y + 10, h.w, h.h);
+    c.fillStyle = "#fdf6e3";
+    c.fillRect(h.x, h.y, h.w, h.h);
+    c.fillStyle = h.roof;
+    c.beginPath();
+    c.moveTo(h.x - 12, h.y + 34);
+    c.lineTo(h.x + h.w / 2, h.y - 34);
+    c.lineTo(h.x + h.w + 12, h.y + 34);
+    c.closePath(); c.fill();
+    c.fillStyle = "#8d6e63";
+    c.fillRect(h.x + h.w / 2 - 17, h.y + h.h - 52, 34, 52);
+    c.fillStyle = "#ffe082";
+    c.fillRect(h.x + 22, h.y + 52, 32, 32);
+    c.fillRect(h.x + h.w - 54, h.y + 52, 32, 32);
+    c.strokeStyle = "#bcaaa4"; c.lineWidth = 3;
+    c.strokeRect(h.x + 22, h.y + 52, 32, 32);
+    c.strokeRect(h.x + h.w - 54, h.y + 52, 32, 32);
+  });
+  /* 木（幹）→キャラの後に葉を描くため幹だけ先に */
+  TREES.forEach(function (t) {
+    c.fillStyle = "#8d6e63";
+    c.fillRect(t.x - 6, t.y - 4, 12, 22);
+  });
+  /* 柵 */
+  c.fillStyle = "#a1887f";
+  var step = 64;
+  for (var fx = 16; fx < WORLD_W; fx += step) {
+    c.fillRect(fx, 8, 9, 26); c.fillRect(fx, WORLD_H - 34, 9, 26);
+  }
+  for (var fy = 16; fy < WORLD_H; fy += step) {
+    c.fillRect(8, fy, 26, 9); c.fillRect(WORLD_W - 34, fy, 26, 9);
+  }
+  c.strokeStyle = "rgba(141,110,99,.8)"; c.lineWidth = 5;
+  c.strokeRect(20, 20, WORLD_W - 40, WORLD_H - 40);
+}
+function drawTreeTops(camX, camY) {
+  var c = ctx2d;
+  TREES.forEach(function (t) {
+    if (t.x + t.r < camX || t.x - t.r > camX + viewW || t.y + t.r < camY || t.y - t.r > camY + viewH) return;
+    c.fillStyle = "rgba(46,125,50,.92)";
+    c.beginPath(); c.arc(t.x, t.y - 14, t.r, 0, Math.PI * 2); c.fill();
+    c.fillStyle = "rgba(102,187,106,.9)";
+    c.beginPath(); c.arc(t.x - t.r * 0.35, t.y - 14 - t.r * 0.35, t.r * 0.55, 0, Math.PI * 2); c.fill();
+    c.fillStyle = "rgba(165,214,167,.85)";
+    c.beginPath(); c.arc(t.x + t.r * 0.3, t.y - 14 - t.r * 0.15, t.r * 0.34, 0, Math.PI * 2); c.fill();
+  });
+}
+function roundRectPath(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+function drawCharacter(pl, isSelf, now) {
+  var c = ctx2d;
+  var d = isSelf ? 0 : dist2(self.x, self.y, pl.x, pl.y);
+  var dim = !isSelf && d > hearRadius;
+  c.save();
+  if (dim) c.globalAlpha = 0.5;
+  /* 影 */
+  c.fillStyle = "rgba(0,0,0,.2)";
+  c.beginPath(); c.ellipse(pl.x, pl.y + 17, 17, 6, 0, 0, Math.PI * 2); c.fill();
+  /* 話し声リング */
+  var speaking = pl.level > 0.045 && (isSelf || d <= hearRadius);
+  if (speaking) {
+    var rr = 24 + Math.min(pl.level, 0.6) * 34 + Math.sin(now / 110) * 2;
+    c.strokeStyle = "rgba(255,255,255,.95)";
+    c.lineWidth = 3.5;
+    c.beginPath(); c.arc(pl.x, pl.y, rr, 0, Math.PI * 2); c.stroke();
+    c.strokeStyle = pl.color;
+    c.lineWidth = 2;
+    c.beginPath(); c.arc(pl.x, pl.y, rr + 4, 0, Math.PI * 2); c.stroke();
+  }
+  /* 体 */
+  c.fillStyle = pl.color;
+  c.beginPath(); c.arc(pl.x, pl.y, PLAYER_R, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = isSelf ? "#ffffff" : "rgba(255,255,255,.75)";
+  c.lineWidth = isSelf ? 3.5 : 2.5;
+  c.beginPath(); c.arc(pl.x, pl.y, PLAYER_R, 0, Math.PI * 2); c.stroke();
+  /* 顔 */
+  var fx = (pl.face || 1) * 3;
+  c.fillStyle = "#fff";
+  c.beginPath(); c.arc(pl.x - 6 + fx, pl.y - 3, 3.4, 0, Math.PI * 2); c.fill();
+  c.beginPath(); c.arc(pl.x + 6 + fx, pl.y - 3, 3.4, 0, Math.PI * 2); c.fill();
+  c.fillStyle = "#263238";
+  c.beginPath(); c.arc(pl.x - 6 + fx * 1.4, pl.y - 3, 1.8, 0, Math.PI * 2); c.fill();
+  c.beginPath(); c.arc(pl.x + 6 + fx * 1.4, pl.y - 3, 1.8, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = "#263238"; c.lineWidth = 1.8;
+  c.beginPath(); c.arc(pl.x + fx, pl.y + 3, 5, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+  c.fillStyle = "rgba(255,138,128,.65)";
+  c.beginPath(); c.arc(pl.x - 11 + fx, pl.y + 3, 3.4, 0, Math.PI * 2); c.fill();
+  c.beginPath(); c.arc(pl.x + 11 + fx, pl.y + 3, 3.4, 0, Math.PI * 2); c.fill();
+  /* ミュート表示 */
+  var muted = isSelf ? !micOn : pl.muted;
+  if (muted && mode !== "solo") {
+    c.font = "13px sans-serif";
+    c.textAlign = "center"; c.textBaseline = "middle";
+    c.fillStyle = "rgba(255,255,255,.92)";
+    c.beginPath(); c.arc(pl.x + 16, pl.y + 14, 10, 0, Math.PI * 2); c.fill();
+    c.fillText("🔇", pl.x + 16, pl.y + 15);
+  }
+  /* 名前 */
+  c.font = "bold 13px 'Hiragino Maru Gothic ProN','Yu Gothic',sans-serif";
+  var label = pl.name + (isSelf ? "（自分）" : "") + (pl.dummy ? "🤖" : "");
+  var tw = c.measureText(label).width;
+  c.fillStyle = "rgba(255,255,255,.88)";
+  roundRectPath(c, pl.x - tw / 2 - 7, pl.y - PLAYER_R - 24, tw + 14, 19, 9);
+  c.fill();
+  c.fillStyle = "#24301f";
+  c.textAlign = "center"; c.textBaseline = "middle";
+  c.fillText(label, pl.x, pl.y - PLAYER_R - 14);
+  /* 吹き出し */
+  if (pl.bubble && now < pl.bubble.until) {
+    c.font = "13.5px 'Hiragino Maru Gothic ProN','Yu Gothic',sans-serif";
+    var text = pl.bubble.text;
+    var maxW = 190;
+    var lines = [], cur = "";
+    for (var i = 0; i < text.length; i++) {
+      if (c.measureText(cur + text[i]).width > maxW && cur) { lines.push(cur); cur = text[i]; }
+      else cur += text[i];
+    }
+    if (cur) lines.push(cur);
+    var bw = 0;
+    lines.forEach(function (l) { bw = Math.max(bw, c.measureText(l).width); });
+    bw += 20;
+    var bh = lines.length * 19 + 13;
+    var bx = pl.x - bw / 2, by = pl.y - PLAYER_R - 30 - bh;
+    c.fillStyle = "rgba(255,255,255,.96)";
+    roundRectPath(c, bx, by, bw, bh, 11); c.fill();
+    c.beginPath();
+    c.moveTo(pl.x - 6, by + bh - 1);
+    c.lineTo(pl.x + 6, by + bh - 1);
+    c.lineTo(pl.x, by + bh + 8);
+    c.closePath(); c.fill();
+    c.fillStyle = "#24301f";
+    lines.forEach(function (l, idx) {
+      c.fillText(l, pl.x, by + 16 + idx * 19);
+    });
+  }
+  c.restore();
+}
+function drawMinimap() {
+  var mm = $("minimap"), c = mm.getContext("2d");
+  var sx = mm.width / WORLD_W, sy = mm.height / WORLD_H;
+  c.fillStyle = "#8fce6e"; c.fillRect(0, 0, mm.width, mm.height);
+  c.fillStyle = "#e3d3a8";
+  c.fillRect(0, (PLAZA.y - 42) * sy, mm.width, 84 * sy);
+  c.fillRect((PLAZA.x - 42) * sx, 0, 84 * sx, mm.height);
+  c.fillStyle = "#8ecfeb";
+  c.beginPath(); c.ellipse(POND.x * sx, POND.y * sy, POND.rx * sx, POND.ry * sy, 0, 0, Math.PI * 2); c.fill();
+  c.fillStyle = "#e8dcbc";
+  c.beginPath(); c.arc(PLAZA.x * sx, PLAZA.y * sy, PLAZA.r * sx, 0, Math.PI * 2); c.fill();
+  if (!self) return;
+  c.strokeStyle = "rgba(255,255,255,.9)"; c.lineWidth = 1.4;
+  c.beginPath(); c.arc(self.x * sx, self.y * sy, hearRadius * sx, 0, Math.PI * 2); c.stroke();
+  players.forEach(function (pl) {
+    c.fillStyle = pl.color;
+    c.beginPath(); c.arc(pl.x * sx, pl.y * sy, 3.4, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = "#fff"; c.lineWidth = 1.2;
+    c.beginPath(); c.arc(pl.x * sx, pl.y * sy, 3.4, 0, Math.PI * 2); c.stroke();
+  });
+  c.fillStyle = self.color;
+  c.beginPath(); c.arc(self.x * sx, self.y * sy, 4.6, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = "#fff"; c.lineWidth = 2;
+  c.beginPath(); c.arc(self.x * sx, self.y * sy, 4.6, 0, Math.PI * 2); c.stroke();
+}
+
+/* ================= メインループ ================= */
+var lastFrame = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  var dt = Math.min((now - lastFrame) / 1000, 0.05);
+  lastFrame = now;
+  var c = ctx2d;
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  if (!self || mode === "menu") {
+    /* スタート画面の背景として広場を描く */
+    var bx = clamp(PLAZA.x - viewW / 2, 0, Math.max(0, WORLD_W - viewW));
+    var by = clamp(PLAZA.y - viewH / 2, 0, Math.max(0, WORLD_H - viewH));
+    c.save(); c.translate(-bx, -by);
+    drawWorld(bx, by); drawTreeTops(bx, by);
+    c.restore();
+    return;
+  }
+
+  /* 移動 */
+  var mx = 0, my = 0;
+  if (!chatFocused) {
+    if (keys["arrowleft"] || keys["a"]) mx -= 1;
+    if (keys["arrowright"] || keys["d"]) mx += 1;
+    if (keys["arrowup"] || keys["w"]) my -= 1;
+    if (keys["arrowdown"] || keys["s"]) my += 1;
+  }
+  mx += joyVec.x; my += joyVec.y;
+  var mlen = Math.sqrt(mx * mx + my * my);
+  if (mlen > 0.08) {
+    var scale = Math.min(mlen, 1) / mlen;
+    var nx = self.x + mx * scale * SPEED * dt;
+    var ny = self.y + my * scale * SPEED * dt;
+    var r1 = resolveCollision(nx, self.y);
+    self.x = r1.x;
+    var r2 = resolveCollision(self.x, ny);
+    self.y = r2.y;
+    if (Math.abs(mx) > 0.1) self.face = mx > 0 ? 1 : -1;
+  }
+
+  /* 自分の声レベル */
+  self.level = micOn ? analyserLevel(localAnalyser) : 0;
+
+  /* 相手の補間・声レベル */
+  players.forEach(function (pl, pid) {
+    if (!pl.dummy) {
+      var k = Math.min(1, dt * 10);
+      var ox = pl.x;
+      pl.x += (pl.tx - pl.x) * k;
+      pl.y += (pl.ty - pl.y) * k;
+      if (Math.abs(pl.x - ox) > 0.4) pl.face = pl.x > ox ? 1 : -1;
+      var entry = calls.get(pid);
+      pl.level = entry ? analyserLevel(entry.analyser) : 0;
+    }
+  });
+  if (mode === "solo") updateDummies(now, dt);
+
+  /* ネットワーク送信 */
+  if (mode === "guest" && hostConn && hostConn.open && now - lastPosSent > 83) {
+    lastPosSent = now;
+    try { hostConn.send({ t: "pos", x: Math.round(self.x), y: Math.round(self.y), muted: !micOn }); } catch (e) {}
+  }
+  if (mode === "host" && now - lastSnapSent > 83) {
+    lastSnapSent = now;
+    var snap = [{ pid: self.pid, x: Math.round(self.x), y: Math.round(self.y), muted: !micOn }];
+    players.forEach(function (pl) {
+      snap.push({ pid: pl.pid, x: Math.round(pl.tx), y: Math.round(pl.ty), muted: pl.muted });
+    });
+    broadcast({ t: "snap", players: snap });
+  }
+
+  updateProximityAudio(now);
+  if (now - lastHud > 200) { lastHud = now; updateHud(); }
+
+  /* カメラ */
+  var camX = viewW >= WORLD_W ? (WORLD_W - viewW) / 2 : clamp(self.x - viewW / 2, 0, WORLD_W - viewW);
+  var camY = viewH >= WORLD_H ? (WORLD_H - viewH) / 2 : clamp(self.y - viewH / 2, 0, WORLD_H - viewH);
+  c.fillStyle = "#5da244";
+  c.fillRect(0, 0, viewW, viewH);
+  c.save();
+  c.translate(-camX, -camY);
+  drawWorld(camX, camY);
+
+  /* 聞こえる範囲の円 */
+  c.fillStyle = "rgba(255,255,255,.07)";
+  c.beginPath(); c.arc(self.x, self.y, hearRadius, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = "rgba(255,255,255,.85)";
+  c.lineWidth = 2.5;
+  c.setLineDash([10, 8]);
+  c.beginPath(); c.arc(self.x, self.y, hearRadius, 0, Math.PI * 2); c.stroke();
+  c.setLineDash([]);
+
+  /* キャラ（y順） */
+  var drawList = [];
+  players.forEach(function (pl) { drawList.push({ pl: pl, isSelf: false }); });
+  drawList.push({ pl: self, isSelf: true });
+  drawList.sort(function (a, b) { return a.pl.y - b.pl.y; });
+  drawList.forEach(function (d) { drawCharacter(d.pl, d.isSelf, now); });
+
+  drawTreeTops(camX, camY);
+  c.restore();
+
+  drawMinimap();
+}
+requestAnimationFrame(frame);
+
+/* ================= HUD ================= */
+function updateHud() {
+  if (!self) return;
+  var total = players.size + 1;
+  $("statusMain").textContent = connState + "（" + total + "人）" +
+    (roomCode && mode !== "solo" ? " 部屋：" + roomCode.toUpperCase() : "");
+  var sub;
+  if (mode === "solo") {
+    sub = micOn ? "マイクON（自分の声の輪が見えるよ）" : "ダミーモード：本当の声は出ないよ";
+  } else {
+    var connected = 0;
+    calls.forEach(function (e) { if (e.connected) connected++; });
+    sub = (micOn ? "🎙️ マイクON" : "🔇 マイクOFF／なし") +
+          "　音声接続 " + connected + "/" + players.size;
+  }
+  $("statusSub").textContent = sub;
+
+  var nearest = null, nd = Infinity;
+  players.forEach(function (pl) {
+    var d = dist2(self.x, self.y, pl.x, pl.y);
+    if (d < nd) { nd = d; nearest = pl; }
+  });
+  if (nearest) {
+    var g = gainFor(nd, hearRadius);
+    var word = nd > hearRadius ? "聞こえない" : (g > 0.75 ? "よく聞こえる" : (g > 0.3 ? "聞こえる" : "かすかに聞こえる"));
+    $("nearestLine").textContent = "一番近い：" + nearest.name + "（" + Math.round(nd) + "）" + word +
+      (mode === "solo" ? " ※ダミーの想定音量" : "");
+    $("nearestBar").style.width = Math.round(g * 100) + "%";
+  } else {
+    $("nearestLine").textContent = mode === "host" ? "🔗ボタンから友達を招待してね" : "まだ誰もいないよ";
+    $("nearestBar").style.width = "0%";
+  }
+}
+function updateMicBtn() {
+  var b = $("btnMic");
+  b.textContent = micOn ? "🎙️" : "🔇";
+  b.classList.toggle("off", !micOn);
+}
+
+/* ================= 招待 ================= */
+function roomLink() {
+  return location.origin + location.pathname + "?room=" + roomCode;
+}
+function updateInviteBox() {
+  var online = mode === "host" || mode === "guest";
+  $("inviteOnline").style.display = online ? "block" : "none";
+  $("inviteSolo").style.display = online ? "none" : "block";
+  if (online && roomCode) $("roomLinkBox").value = roomLink();
+  if (navigator.share) $("btnShare").style.display = "block";
+}
+function copyText(text, doneMsg) {
+  function fallback() {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); toast(doneMsg); }
+    catch (e) { toast("コピーできなかったよ。長押しで選んでコピーしてね"); }
+    ta.remove();
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function () { toast(doneMsg); }).catch(fallback);
+  } else fallback();
+}
+function discordInviteText() {
+  return "🎧 近距離ボイスの部屋に招待するよ！\n" +
+    "リンクを開いて、名前を入れて参加してね。フィールドを歩き回って、近づいた相手とだけ声で話せるゲームだよ。\n" +
+    "ヘッドホン推奨！\n" + roomLink();
+}
+
+/* ================= 入力 ================= */
+window.addEventListener("keydown", function (e) {
+  var k = e.key.toLowerCase();
+  if (["arrowup","arrowdown","arrowleft","arrowright"," "].indexOf(k) >= 0 && !chatFocused) e.preventDefault();
+  keys[k] = true;
+});
+window.addEventListener("keyup", function (e) { keys[e.key.toLowerCase()] = false; });
+window.addEventListener("blur", function () { keys = {}; });
+
+(function joystick() {
+  var joy = $("joystick"), knob = $("joyKnob");
+  var activeId = null;
+  function setKnob(dx, dy) {
+    knob.style.transform = "translate(calc(-50% + " + dx + "px), calc(-50% + " + dy + "px))";
+  }
+  function handle(e) {
+    var rect = joy.getBoundingClientRect();
+    var cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+    var dx = e.clientX - cx, dy = e.clientY - cy;
+    var max = rect.width / 2 - 8;
+    var len = Math.sqrt(dx * dx + dy * dy);
+    if (len > max) { dx = dx / len * max; dy = dy / len * max; }
+    joyVec.x = dx / max; joyVec.y = dy / max;
+    setKnob(dx * 0.72, dy * 0.72);
+  }
+  joy.addEventListener("pointerdown", function (e) {
+    activeId = e.pointerId;
+    joy.setPointerCapture(e.pointerId);
+    handle(e);
+    e.preventDefault();
+  });
+  joy.addEventListener("pointermove", function (e) {
+    if (e.pointerId === activeId) handle(e);
+  });
+  function end(e) {
+    if (e.pointerId !== activeId) return;
+    activeId = null;
+    joyVec.x = 0; joyVec.y = 0;
+    setKnob(0, 0);
+  }
+  joy.addEventListener("pointerup", end);
+  joy.addEventListener("pointercancel", end);
+})();
+
+/* ================= UI配線 ================= */
+(function init() {
+  try {
+    var saved = localStorage.getItem("chika-voice-name");
+    if (saved) $("nameInput").value = saved;
+  } catch (e) {}
+  var params = new URLSearchParams(location.search);
+  var room = parseRoomCode(params.get("room") || "");
+  if (room) {
+    roomCode = room;
+    $("guestBox").style.display = "block";
+    $("hostBox").style.display = "none";
+    $("guestRoomCode").textContent = room.toUpperCase();
+  }
+
+  $("btnCreateMic").addEventListener("click", function () { createRoom(true); });
+  $("btnCreateNoMic").addEventListener("click", function () { createRoom(false); });
+  $("btnJoinMic").addEventListener("click", function () { joinRoom(roomCode, true); });
+  $("btnJoinNoMic").addEventListener("click", function () { joinRoom(roomCode, false); });
+  $("btnCodeJoin").addEventListener("click", function () { joinRoom(parseRoomCode($("codeInput").value), true); });
+  $("btnCodeJoinNoMic").addEventListener("click", function () { joinRoom(parseRoomCode($("codeInput").value), false); });
+  $("btnSolo").addEventListener("click", startSolo);
+  $("btnShowHost").addEventListener("click", function () {
+    $("guestBox").style.display = "none";
+    $("hostBox").style.display = "block";
+    startError("");
+  });
+
+  $("btnInvite").addEventListener("click", function () {
+    updateInviteBox();
+    $("inviteModal").classList.add("open");
+  });
+  $("btnCloseModal").addEventListener("click", function () {
+    $("inviteModal").classList.remove("open");
+  });
+  $("btnCopyLink").addEventListener("click", function () {
+    copyText(roomLink(), "リンクをコピーしたよ！友達に送ってね");
+  });
+  $("btnCopyDiscord").addEventListener("click", function () {
+    copyText(discordInviteText(), "Discord用の招待文をコピーしたよ！");
+  });
+  $("btnShare").addEventListener("click", function () {
+    if (navigator.share) {
+      navigator.share({ title: "近距離ボイス", text: discordInviteText(), url: roomLink() })
+        .catch(function () {});
+    }
+  });
+  $("radiusSlider").addEventListener("input", function (e) {
+    hearRadius = +e.target.value;
+    $("radiusVal").textContent = hearRadius;
+  });
+  $("btnLeave").addEventListener("click", leaveRoom);
+  $("btnDeadBack").addEventListener("click", leaveRoom);
+
+  $("btnChat").addEventListener("click", function () {
+    var panel = $("chatPanel");
+    panel.classList.toggle("open");
+    if (panel.classList.contains("open")) {
+      $("chatLog").scrollTop = $("chatLog").scrollHeight;
+    }
+  });
+  $("chatSend").addEventListener("click", sendChat);
+  $("chatInput").addEventListener("keydown", function (e) {
+    if (e.key === "Enter") { sendChat(); }
+    e.stopPropagation();
+  });
+  $("chatInput").addEventListener("focus", function () { chatFocused = true; keys = {}; });
+  $("chatInput").addEventListener("blur", function () { chatFocused = false; });
+
+  $("btnMic").addEventListener("click", toggleMic);
+  $("btnFull").addEventListener("click", function () {
+    try {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen();
+    } catch (e) { toast("この画面では全画面にできなかったよ"); }
+  });
+})();
+
+function toggleMic() {
+  ensureCtx();
+  if (micStream) {
+    micOn = !micOn;
+    micStream.getAudioTracks().forEach(function (t) { t.enabled = micOn; });
+    toast(micOn ? "🎙️ マイクON" : "🔇 マイクOFF");
+    updateMicBtn();
+    return;
+  }
+  /* マイクなしで入った人が後からONにする */
+  toast("マイクを許可してね…");
+  acquireMic().then(function (s) {
+    if (!s) { toast("マイクが使えなかったよ。ブラウザの設定を確認してね"); return; }
+    micStream = s; micOn = true;
+    var newTrack = s.getAudioTracks()[0];
+    calls.forEach(function (entry) {
+      try {
+        var pc = entry.call.peerConnection;
+        if (!pc) return;
+        pc.getSenders().forEach(function (sender) {
+          if (sender.track && sender.track.kind === "audio") sender.replaceTrack(newTrack);
+        });
+      } catch (e) {}
+    });
+    localStream = s;
+    setupLocalAnalyser(s);
+    toast("🎙️ マイクONになったよ");
+    updateMicBtn();
+  });
+}
+function leaveRoom() {
+  leaving = true;
+  try { if (peer) peer.destroy(); } catch (e) {}
+  if (micStream) micStream.getTracks().forEach(function (t) { t.stop(); });
+  location.href = location.pathname;
+}
+window.addEventListener("beforeunload", function () {
+  try { if (peer) peer.destroy(); } catch (e) {}
+});
+
+/* ロジック確認用（テストから参照） */
+window.__chika = { gainFor: gainFor, panFor: panFor, makeRoomCode: makeRoomCode, parseRoomCode: parseRoomCode };
+</script>
+</body>
+</html>
